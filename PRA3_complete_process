@@ -1,0 +1,1221 @@
+
+#title: "PRA3_healthy"
+#output: html_document
+#date: "2025-02-04"
+library(ggplot2)
+library(dplyr)
+install.packages("stringr", repos='http://cran.us.r-project.org')
+library("stringr")
+library(Seurat)
+library(SingleCellExperiment)
+library("Matrix")
+library(pheatmap)
+library(DESeq2)
+library(harmony)
+library(ggrepel)
+library(tibble)
+library(rstatix)
+library(patchwork)
+#Part1 Healthy PBMC
+# Define base paths
+base_gene_path <- "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/healthy"
+base_hto_path <- "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/healthy/HTO"
+
+# List of sample IDs
+samples <- c("hw1", "hw2", "hw3", "hw4")
+
+# Initialize list to hold Seurat objects
+seurat_list <- list()
+
+for (sample in samples) {
+  
+  # ----- Load gene expression -----
+  gene_dir <- file.path(base_gene_path, sample, "sample_filtered_feature_bc_matrix")
+  gene_counts <- Read10X(data.dir = gene_dir)
+  
+  # ----- Load HTO counts manually -----
+  hto_dir <- file.path(base_hto_path, paste0(sample, "_hto_count_output"), "read_count")
+  hto_mtx <- readMM(file.path(hto_dir, "matrix.mtx.gz"))
+  barcodes <- readLines(gzfile(file.path(hto_dir, "barcodes.tsv.gz")))
+  features <- read.table(gzfile(file.path(hto_dir, "features.tsv.gz")), header = FALSE)
+  
+  rownames(hto_mtx) <- make.unique(as.character(features$V1))
+  colnames(hto_mtx) <- paste0(barcodes, "-1")  # Add suffix to match gene barcodes
+  
+  # ----- Create Seurat object -----
+  seurat_obj <- CreateSeuratObject(counts = gene_counts, project = sample)
+  seurat_obj[["HTO"]] <- CreateAssayObject(counts = hto_mtx)
+  
+  # ----- Process HTO -----
+  seurat_obj <- NormalizeData(seurat_obj, assay = "HTO", normalization.method = "CLR")
+  seurat_obj <- HTODemux(seurat_obj, assay = "HTO", positive.quantile = 0.99)
+  
+  # ----- Keep only singlets -----
+  Idents(seurat_obj) <- "HTO_classification.global"
+  seurat_singlets <- subset(seurat_obj, idents = "Singlet")
+  
+  # ----- Add to list -----
+  seurat_list[[sample]] <- seurat_singlets
+  
+  cat("Finished processing", sample, "\n")
+}
+
+# ----- Merge all samples -----
+combined_seurat <- merge(seurat_list[[1]], y = seurat_list[2:4], add.cell.ids = samples, project = "Combined_Healthy")
+
+#saveRDS(combined_seurat, file = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/healthy/dehashed/raw.rds")
+cat("✅ Combined Seurat object created and saved!\n")
+
+a<-readRDS("/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/healthy/dehashed/raw.rds")
+a$hash.ID<-sub("-.*", "", a$HTO_classification)
+a$Treatment<-"Healthy"
+a$Tissue <- "Blood"
+a$folder <- a$orig.ident
+
+#
+# Replace the path with your actual HDF5 file path
+h5_file <- "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/F/raw_feature_bc_matrix.h5"
+data <- Read10X_h5(filename = h5_file)
+
+# 3️⃣ Create Seurat object for RNA
+# 'Gene Expression' assay contains standard RNA counts
+seurat_obj <- CreateSeuratObject(counts = data[["Gene Expression"]])
+seurat_obj[["HTO"]] <- CreateAssayObject(counts = data[["Antibody Capture"]])
+seurat_obj[["percent.mt"]] <- PercentageFeatureSet(seurat_obj, pattern = "^MT-")
+  
+  # Normalize and scale HTO
+  seurat_obj <- NormalizeData(seurat_obj, assay = "HTO", normalization.method = "CLR")
+  seurat_obj <- ScaleData(seurat_obj, assay = "HTO")
+  
+  # Remove cells with zero HTO counts
+  zero_cells <- colnames(seurat_obj)[Matrix::colSums(GetAssayData(seurat_obj, assay = "HTO")) == 0]
+  if (length(zero_cells) > 0) {
+    seurat_obj <- subset(seurat_obj, cells = setdiff(colnames(seurat_obj), zero_cells))
+  }
+   seurat_obj <- subset(seurat_obj, subset = nFeature_RNA > 1000 & percent.mt < 10)
+
+  # Demultiplex HTO
+  seurat_obj <- HTODemux(seurat_obj, assay = "HTO", positive.quantile = 0.9)
+    # Filter out low-quality cells
+  seurat_obj <- subset(seurat_obj, subset = nFeature_RNA > 1000 & percent.mt < 10)
+  Idents(seurat_obj) <- "HTO_classification.global"
+  
+  # Keep singlets only
+o<- subset(seurat_obj, idents = "Singlet")
+o$folder <- "F"
+
+b <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/E_blood/sample_filtered_feature_bc_matrix/"
+)
+b$folder <- "E_blood"
+
+c <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/PRA3-EXT/count/sample_filtered_feature_bc_matrix/",
+  add_prefix = TRUE,
+  hash_map = c(
+    "ID3856" = "ID3856_T2",
+    "ID5631" = "ID5631",
+    "ID90136" = "ID90136"
+  )
+)
+c$folder <- "PRA3-EXT"
+
+d <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MSP15/MSP15_runs/outs/per_sample_outs/MSP15_runs/count/sample_filtered_feature_bc_matrix/",
+  add_prefix = FALSE,
+  hash_map = c(
+    "Patient1" = "ID3952_T3",
+    "Patient2" = "ID3491",
+    "Patient3" = "ID4080"
+  )
+)
+d$folder <- "MSP15"
+
+e <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MSP6/MSP6_runs/outs/per_sample_outs/MSP6_runs/count/sample_filtered_feature_bc_matrix/",
+  add_prefix = FALSE,
+  hash_map = c(
+    "Patient1" = "ID4050",
+    "Patient2" = "ID90136",
+    "Patient3" = "ID4116"
+  )
+)
+e$folder <- "MSP6"
+
+l <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS4/MS4_runs/outs/per_sample_outs/MS4_runs/count/sample_filtered_feature_bc_matrix/",
+  add_prefix = FALSE,
+  hash_map = c(
+    "Patient1" = "ID3952",
+    "Patient2" = "ID3952_T2",
+    "Patient3" = "ID447"
+  )
+)
+l$folder <- "MS4"
+
+rna_counts <- Read10X("/n/data1/dfci/cancerimm/dougan/Chong_Zuo/MSIHpaper/raw_data/ms13/sample_filtered_feature_bc_matrix/")
+hto_counts <- Read10X("/n/data1/dfci/cancerimm/dougan/Chong_Zuo/MSIHpaper/raw_data/ms13_hto_count_output/umi_count/",gene.column = 1)
+seurat_table <- CreateSeuratObject(counts = rna_counts, project = "MS13")
+common_cells <- intersect(colnames(seurat_table), paste0(colnames(hto_counts),"-1"))
+seurat_table <- subset(seurat_table, cells = common_cells)
+colnames(hto_counts) <- paste0(colnames(hto_counts),"-1")
+hto_counts <- hto_counts[, common_cells]
+seurat_table[["HTO"]] <- CreateAssayObject(counts = hto_counts)
+seurat_table <- NormalizeData(seurat_table, assay = "HTO", normalization.method = "CLR")
+seurat_table <- ScaleData(seurat_table, assay = "HTO")
+zero_cells <- colnames(seurat_table)[Matrix::colSums(GetAssayData(seurat_table, assay = "HTO", slot = "counts")) < 5]
+length(zero_cells)
+seurat_table <- subset(seurat_table, cells = setdiff(colnames(seurat_table), zero_cells))
+seurat_table <- HTODemux(seurat_table, assay = "HTO", positive.quantile = 0.99)
+keep <- vector(mode="logical", length=ncol(seurat_table))
+Idents(seurat_table) <- "HTO_maxID"
+Idents(seurat_table) <- "HTO_classification.global"
+seurat_singlets <- subset(seurat_table, idents = "Singlet")
+seurat_singlets$type<-"blood"
+seurat_singlets$hash.ID <- recode(seurat_singlets$hash.ID,
+                                 "p0447-GTCAACTCTTTAGCG" = "ID447_T2",
+                                 "p4785-TGATGGCCTATTGGG" = "ID4785",
+                                 "p4815-TTCCGCCTCTCTTTG" = "ID4815")
+f<-seurat_singlets
+f$folder <- "MS13"
+#3933 3962 3491
+g <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/A/outs/per_sample_outs/A/count/sample_filtered_feature_bc_matrix/",
+  add_prefix = FALSE
+  )
+g$folder <- "A"
+#4081 4096
+h <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/D/outs/per_sample_outs/D/count/sample_filtered_feature_bc_matrix/",
+  add_prefix = FALSE
+  )
+h$folder <- "D"
+#3883 4114 4179
+I <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/C/outs/per_sample_outs/C/count/sample_filtered_feature_bc_matrix/",
+  add_prefix = FALSE
+  )
+I$folder <- "C"
+#3956 3998 4271
+J <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/B/outs/per_sample_outs/B/count/sample_filtered_feature_bc_matrix/",
+  add_prefix = FALSE
+  )
+J$folder <- "B"
+
+K <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS5/MS5_runs/outs/per_sample_outs/MS5_runs/count/sample_filtered_feature_bc_matrix/",
+  add_prefix = FALSE,
+   hash_map = c(
+    "Patient1" = "ID3435_T2",
+    "Patient2" = "ID3468_T2",
+    "Patient3" = "ID3856"
+  )
+  )
+K$folder <- "MS5"
+
+L<-load_and_process(data_dir = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/gct_pbmc/filtered_feature_bc_matrix/", hash_id = "ID2889",type = "Blood")
+L$folder <- "gct_pbmc"
+
+z1 <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/cd45dp/PRA3_jiao/PBMC/PRAIII_Dec_2023/P2/Cellranger_output/per_sample_outs/PRA3_P2/count/sample_filtered_feature_bc_matrix/",
+  add_prefix = T,
+   hash_map = c(
+    "Patient1" = "ID4083",
+    "Patient2" = "ID3885",
+    "Patient3" = "ID3967"
+  )
+  )
+z1$folder <- "Jiao"
+
+z3 <- process_hto_sample(
+  path = "/n/data1/dfci/cancerimm/dougan/cd45dp/PRA3_jiao/PBMC/PRAIII_Dec_2023/P3/Cellranger_output/per_sample_outs/PRA3_P3/count/sample_filtered_feature_bc_matrix/",
+  add_prefix = T,
+   hash_map = c(
+    "Patient1" = "ID4028",
+    "Patient2" = "ID4108",
+    "Patient3" = "ID4158"
+  )
+  )
+z3$folder <- "Jiao_2"
+
+z<-readRDS("/n/data1/dfci/cancerimm/dougan/Chong_Zuo/Aria_Jiao_merged/R.rds")
+z<-JoinLayers(z)
+counts <- GetAssayData(z, assay = "RNA", slot = "counts")
+meta   <- z@meta.data
+z <- CreateSeuratObject(counts = counts, meta.data = meta, project = "NIS793")
+#2236, 3468 3959 606
+z2 <- subset(z,subset = Source =="Aria")
+z2 <- subset(z2, subset = Batch %in% c("Blood_2236","Blood_3468","Blood_3959","Blood_606"))
+z2$type<-"blood"
+z2$hash.ID <- gsub("^Blood_", "ID", z$Batch)
+z2$folder <- z2$orig.ident
+merged_seurat <- merge(
+  x = a,
+  y = list(o,b, c, d, e, f, g, h, I, J, K, L,l,z1,z2,z3),
+  add.cell.ids = NULL, # optional: you can give a vector of prefixes for cell names
+  project = "NIS793"
+)
+cols_to_remove <- c(
+  "Tissue", "Batch", "Source", "harmony_clusters", "seurat_clusters",
+  "HTO_maxID", "HTO_secondID", "HTO_margin",
+  "HTO_classification", "HTO_classification.global","PID","perc_mito","rename_celltype","Treatment"
+)
+merged_seurat@meta.data <- merged_seurat@meta.data[, !colnames(merged_seurat@meta.data) %in% cols_to_remove]
+merged_seurat[["percent.mt"]] <- PercentageFeatureSet(merged_seurat, pattern = "^MT-")
+merged_seurat<- subset(merged_seurat, percent.mt< 10 & nFeature_RNA > 1000)
+merged_seurat$type<-"blood"
+#saveRDS(merged_seurat, file = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/blood_complete.rds")
+merged_seurat<-readRDS("/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/blood_complete.rds")
+
+#Load blood TCR data
+path_list <- c(
+  "hw1" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/healthy/hw1/",
+  "hw2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/healthy/hw2/",
+  "hw3" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/healthy/hw3/",
+  "hw4" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/healthy/hw4/",
+  "A"   = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/A/outs/per_sample_outs/A/vdj_t/",
+  "B"   = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/B/outs/per_sample_outs/B/vdj_t/",
+  "C"   = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/C/outs/per_sample_outs/C/vdj_t/",
+  "D"   =  "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/D/outs/per_sample_outs/D/vdj_t/",
+  "E_blood"  = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/E_blood/",
+  "F"    = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/F/",
+  "MS13"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS13/MS13_runs/outs/per_sample_outs/MS13_runs/vdj_t/",
+  "MS5"   = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS5/MS5_runs/outs/per_sample_outs/MS5_runs/vdj_t/",
+  "MSP15"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MSP15/MSP15_runs/outs/per_sample_outs/MSP15_runs/vdj_t/",
+  "MSP6" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MSP6/MSP6_runs/outs/per_sample_outs/MSP6_runs/vdj_t/",
+  "PRA3-EXT" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/PRA3-EXT/vdj_t/",
+  "gct_pbmc" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/gct_pbmc/",
+  "Jiao" = "/n/data1/dfci/cancerimm/dougan/cd45dp/PRA3_jiao/PBMC/PRAIII_Dec_2023/P2/Cellranger_output/per_sample_outs/PRA3_P2/vdj_t/",
+  "Jiao_2" = "/n/data1/dfci/cancerimm/dougan/cd45dp/PRA3_jiao/PBMC/PRAIII_Dec_2023/P3/Cellranger_output/per_sample_outs/PRA3_P3/vdj_t/"
+)
+tcr_combined <- load_tcr_data(path_list,tag = "B")
+idx <- grepl("^Jiao_", tcr_combined$barcode)
+tcr_combined$barcode[idx] <- sub("^Jiao_[0-9]+_", "Jiao_", tcr_combined$barcode[idx])
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+saveRDS(merged_seurat, file = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/blood.rds")
+blood<-readRDS("/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/blood.rds")
+scRNA.markers <- FindAllMarkers(blood, only.pos = TRUE,min.pct = 0.2,logfc.threshold = 0.5)
+saveRDS(scRNA.markers, file = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/blood_markers.rds")
+scRNA.markers<-scRNA.markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1)
+scRNA.markers %>% group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1) %>%
+    slice_head(n = 10) %>%
+    ungroup() -> top10
+
+tgfbi_ids      <- c("ID4213","ID5556","ID5555","ID4797")
+folfirinox_ids <- c("ID4228","ID3491","ID4081","ID3962","ID4114",
+                    "ID4179","ID4271","ID3856","ID3856_T2","ID4096","ID3967","ID4108","ID4137","ID3883","ID3956","ID3885")
+Gem_ids        <- c("ID4028","ID4083","ID3933","ID4116","ID3986","ID3998")                
+naive_ids      <- c("ID4080","ID90136","ID5631","ID4785","ID4815","ID4158","ID4050",
+                    "ID4164","ID4830","ID4832","ID5638","ID5676","ID5713","ID5812","ID7549","ID4158")
+all_ids <- c(tgfbi_ids, folfirinox_ids, naive_ids)
+
+blood_subset <- subset(blood, subset = hash.ID %in% all_ids)
+blood_subset$Treatment <- ifelse(blood_subset$hash.ID %in% tgfbi_ids, "TGFBi",
+                        ifelse(blood_subset$hash.ID %in% folfirinox_ids, "Folfirinox",
+                        ifelse(blood_subset$hash.ID %in% naive_ids, "Naive", NA)))
+
+blood_subset <- subset(blood_subset, seurat_clusters != 18) 
+
+blood_subset$Treatment <- factor(blood_subset$Treatment,
+                        levels = c("Naive", "Folfirinox","TGFBi"))
+
+plot_cluster_percentages(blood_subset,patient_col = "hash.ID",time_col = "Treatment",cluster_col = "seurat_clusters",time_order = c("Naive","Folfirinox","TGFBi"))
+
+#Analyzing CD8
+CD8 <- subset(
+  blood_subset,
+  subset = (CD8A > 0 | seurat_clusters %in% c(1,2,5,8,9,11,14,15,10)) & CD4 == 0
+)
+CD8 <- JoinLayers(CD8)
+CD8[["RNA"]] <- split(CD8[["RNA"]], f = CD8$hash.ID)
+CD8 <- NormalizeData(CD8)
+CD8 <- FindVariableFeatures(CD8, selection.method = "vst", nfeatures = 3000)
+CD8 <- ScaleData(CD8)
+CD8 <- RunPCA(CD8)
+CD8 <- IntegrateLayers(
+  object = CD8, method = HarmonyIntegration,
+  orig.reduction = "pca", new.reduction = "harmony",
+  verbose = FALSE
+)
+CD8 <- FindNeighbors(CD8, reduction = "harmony", dims = 1:10)
+CD8 <- FindClusters(CD8, resolution = 0.5, cluster.name = "harmonyT_clusters")
+CD8 <- RunUMAP(CD8, reduction = "harmony", dims = 1:10, reduction.name = "umap.harmony")
+CD8<-subset(CD8,seurat_clusters != 9)
+saveRDS(CD8,"/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/CD8.rds")
+
+
+features = c("CD3D","CD8A","CD8B","CD4","PDCD1","HAVCR2","LAG3","CTLA4","TIGIT","HLA-DRA","MKI67","STMN1","TUBB","PRF1","GNLY","NKG7","GZMB","GZMA","GZMH","GZMK","CXCL13","IL2","TNF","RORA","GATA3","TBX21","CXCR6","KLRB1","IL7R","CCR7","LEF1","TCF7","SELL","FCGR3A","NCAM1","TRAV1-2")
+
+dot_plot_data <- DotPlot(CD8, features = features)$data
+ggplot(dot_plot_data, aes(x = features.plot, y = id, fill = avg.exp.scaled, size = pct.exp)) +
+  geom_point(shape = 21, color = "black") + # Stroke proportional to Percent Expressed
+  scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0) +
+  scale_size(range = c(1, 10)) + # Adjust size range for Percent Expressed
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1), # Rotate x-axis labels
+    axis.text.y = element_text(size = 10),             # Adjust y-axis text size
+    panel.grid = element_blank(),                      # Remove grid lines
+    axis.line = element_line(color = "black", size = 0.5) # Add axis lines
+  ) +
+  labs(title = "Customized Dot Plot", x = "Features", y = "Cell Identities") +
+  guides(
+    fill = guide_colorbar(title = "Average Expression"), 
+    size = guide_legend(title = "Percent Expressed")
+  )
+
+cluster.ids <- c("CD8Tact","CD8Tcm","CD8TpreEXT","CD16+NK","CD8Tcm","MAIT","CD8Tem","CD16-NK","proCD8") 
+names(cluster.ids) <- levels(CD8)
+CD8 <- RenameIdents(CD8, cluster.ids)
+CD8$rename_celltype <- Idents(CD8)
+
+
+
+
+
+
+
+
+
+#load existing tumor data
+#this object contain 3491,4081,3962,4114,4179,4271,3856
+a<-readRDS("/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/Original_seurat/tumor_integrated_allsamples_celltypes.rds")
+a[["percent.mt"]] <- PercentageFeatureSet(a, pattern = "^MT-")
+Tumor_filtered <- subset(a, percent.mt< 10)
+Tumor_filtered$type<-"Tumor"
+
+tumor_part1 <- subset(Tumor_filtered, PID %in% c("4081","3491", "4080", "3962", "4114","4179", "4271", "3856","90136","3959","4116","3933","3986","3880","4137"))
+colnames(tumor_part1@meta.data)[
+  colnames(tumor_part1@meta.data) == "PID"
+] <- "hash.ID"
+tumor_part1$hash.ID <- paste0("ID", tumor_part1$hash.ID)
+colnames(tumor_part1@meta.data)[
+  colnames(tumor_part1@meta.data) == "tissue"
+] <- "type"
+tumor_part1@meta.data <- tumor_part1@meta.data[, !colnames(tumor_part1@meta.data) %in% 
+  c("RNA_snn_res.0.6", "seurat_clusters", "integrated_snn_res.0.6","perc_mito")]
+#Load extra libraries
+
+samples <- list(
+  "ID4228_P2"   = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/4228_Tumor_P2_P22/P2/sample_filtered_feature_bc_matrix/",
+  "ID4228_P2-2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/4228_Tumor_P2_P22/P2-2/sample_filtered_feature_bc_matrix/",
+  "ID4080"      = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4080/raw_feature_bc_matrix/",
+  "ID90136"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID90136/raw_feature_bc_matrix/",
+  "ID5631"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID5631/raw_feature_bc_matrix/",
+  "ID4785"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS12/MS12_runs/outs/per_sample_outs/MS12_runs/count/sample_filtered_feature_bc_matrix/",
+  "ID4158"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4158/raw_feature_bc_matrix/",
+  "ID4050"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4050/raw_feature_bc_matrix/",
+  "ID4164"    = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4164/raw_feature_bc_matrix/",
+  "ID4830"    = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4830/raw_feature_bc_matrix/",
+  "ID4832"    = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4832/raw_feature_bc_matrix/",
+  "ID5638"   = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID5638/raw_feature_bc_matrix/",
+  "ID5676"   = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID5676/raw_feature_bc_matrix/",
+  "ID5713"  = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID5713/raw_feature_bc_matrix/",
+  "ID5812" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID5812/raw_feature_bc_matrix/",
+  "ID7549" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID7549/raw_feature_bc_matrix/",
+  "ID4213" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/4213_Tumor_P1_P12/P1/sample_filtered_feature_bc_matrix/",
+  "ID4213_2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/4213_Tumor_P1_P12/P1-2/sample_filtered_feature_bc_matrix/",
+  "ID5556" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/P4/",
+  "ID5555" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/P5-1/",
+  "ID5555_2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/P5-2/",
+  "ID4797" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/P8/",
+  "ID3285" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS0_tumor/sample_filtered_feature_bc_matrix/",
+  "ID3952" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS7/MS7_runs/outs/per_sample_outs/MS7_runs/count/sample_filtered_feature_bc_matrix/",
+  "ID3952_2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS9/MS9_runs/outs/per_sample_outs/MS9_runs/count/sample_filtered_feature_bc_matrix/",
+  "ID3952_3" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS11/MS11_runs/outs/per_sample_outs/MS11_runs/count/sample_filtered_feature_bc_matrix/",
+  "ID2889_post" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/gct_posterior/sample_filtered_feature_bc_matrix/",
+  "ID2889_ante" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/gct_anterior/sample_filtered_feature_bc_matrix/",
+  "ID3468" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS8/MS8_runs/outs/per_sample_outs/MS8_runs/count/sample_filtered_feature_bc_matrix/",
+  "ID3468_2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS10/MS10_runs/outs/per_sample_outs/MS10_runs/count/sample_filtered_feature_bc_matrix/"
+)
+
+# Load and process all samples
+seurat_list <- lapply(names(samples), function(id) {
+  load_and_process(samples[[id]], hash_id = id)
+})
+
+# Combine them into one Seurat object (if desired)
+tumor_part2 <- merge(seurat_list[[1]], y = seurat_list[-1])
+tumortotal <- merge(tumor_part1, y = tumor_part2)
+tumortotal$hash.ID <- gsub("_P\\d+(-\\d+)?$", "", tumortotal$hash.ID)
+tumortotal$hash.ID <- gsub("_\\d+$", "", tumortotal$hash.ID)
+
+tgfbi_ids     <- c("ID4213","ID5556","ID5555","ID4797")
+folfirinox_ids <- c("ID4228","ID3491","ID4081","ID3962","ID4114",
+                    "ID4179","ID4271","ID3856","ID4228","ID4137")
+gem_ids       <- c("ID3933","ID4116","ID3986","ID3880")
+naive_ids     <- c("ID4080","ID90136","ID5631","ID4785","ID4815","ID4158","ID4050",
+                    "ID4164","ID4830","ID4832","ID5638","ID5676","ID5713","ID5812","ID7549")
+pembro_ids <- c("ID2889_ante","ID2889_post","ID3959","ID3285","ID3952","ID3468")
+
+Recurrence_ids <- c("ID3491","ID4081","ID4114","ID4179","ID4271","ID4108","ID3967","ID3933","ID4137","ID3883","ID3956","ID3885","ID3468","ID3959","ID3952","ID3435","ID447","ID4116","ID3986","ID3998","ID3880","ID4080","ID4785","ID4158","ID4050","ID2889_post")
+Nonerecurrence_ids <- c("ID3962","ID3856","ID4228","ID4096","ID4083","ID3285","ID606","ID2236","ID90136","ID4830","ID5676","ID5713","ID2889_ante")
+
+
+# add a new column 'treatment' to your Seurat object metadata
+tumortotal$Treatment <- ifelse(tumortotal$hash.ID %in% tgfbi_ids, "TGFBi",
+                        ifelse(tumortotal$hash.ID %in% folfirinox_ids, "Folfirinox",
+                        ifelse(tumortotal$hash.ID %in% gem_ids, "Gemcitabine",
+                        ifelse(tumortotal$hash.ID %in% naive_ids, "Naive",
+                        ifelse(tumortotal$hash.ID %in% pembro_ids, "Pembrolizumab", NA)))))
+
+# Initialize using recurrence list
+tumortotal$Recurrence <- ifelse(tumortotal$hash.ID %in% Recurrence_ids, "Yes", NA)
+
+# Fill the remaining cells (still NA) using non-recurrence list
+tumortotal$Recurrence[is.na(tumortotal$Recurrence) &
+                      tumortotal$hash.ID %in% Nonerecurrence_ids] <- "No"
+
+tumortotal <- NormalizeData(tumortotal)
+tumortotal <- FindVariableFeatures(tumortotal, selection.method = "vst", nfeatures = 3000)
+all.genes <- rownames(tumortotal)
+tumortotal <- ScaleData(tumortotal, features = VariableFeatures(tumortotal))
+tumortotal <- RunPCA(tumortotal, features = VariableFeatures(object = tumortotal))
+tumortotal <- IntegrateLayers(
+    object = tumortotal,
+    method = HarmonyIntegration,
+    orig.reduction = "pca",
+    new.reduction = "harmony",
+    verbose = TRUE
+)
+tumortotal <- FindNeighbors(tumortotal, reduction = "harmony", dims = 1:15)
+tumortotal <- FindClusters(tumortotal, resolution = 0.5, cluster.name = "harmonyT_clusters")
+tumortotal <- RunUMAP(tumortotal, reduction = "harmony", dims = 1:15, reduction.name = "umap.harmony")                   
+saveRDS(tumortotal, file = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_recurrence/tumor.rds")
+tumortotal <- JoinLayers(tumortotal)
+scRNA.markers <- FindAllMarkers(tumortotal, only.pos = TRUE,min.pct = 0.2,logfc.threshold = 0.5)
+saveRDS(scRNA.markers, file = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_recurrence/tumor_markers.rds")
+scRNA.markers<-scRNA.markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1)
+scRNA.markers %>% group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1) %>%
+    slice_head(n = 10) %>%
+    ungroup() -> top10
+#7 Acinar cell, #11 Endothelial cell
+cluster.ids <- c("CD4","CD8","Macs/DC","proTumor","Bcell","Plasma","NK/NKT","Fibroblast2","Treg","Macs/DC","Tumor","EndothelialCell","Fibroblast","ProliferatingCell","CD8","MastCell","Tumor","ProliferatingCell2","Tumor","EndothelialCell") 
+names(cluster.ids) <- levels(tumortotal)
+tumortotal <- RenameIdents(tumortotal, cluster.ids)
+tumortotal$rename_celltype <- Idents(tumortotal)
+
+
+path_list <- c(
+    "ID4228_P2"   = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/4228_Tumor_P2_P22/P2/",
+    "ID4228_P2-2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/4228_Tumor_P2_P22/P2-2/",
+    "ID4080"      = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4080/",
+    "ID90136"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID90136/",
+    "ID5631"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID5631/",
+    "ID4785"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS12/MS12_runs/outs/per_sample_outs/MS12_runs/vdj_t/",
+    "ID4158"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4158/",
+    "ID4050"     = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4050/",
+    "ID4164"    = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4164/",
+    "ID4830"    = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4830/",
+    "ID4832"    = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID4832/",
+    "ID5638"   = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID5638/",
+    "ID5676"   = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID5676/",
+    "ID5713"  = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID5713/",
+    "ID5812" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID5812/",
+    "ID7549" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/ID7549/",
+    "ID4213" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/4213_Tumor_P1_P12/P1/",
+    "ID4213_2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/4213_Tumor_P1_P12/P1-2/",
+    "ID5556" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/P4/",
+    "ID5555" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/P5-1/",
+    "ID5555_2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/P5-2/",
+    "ID4797" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/P8/",
+    "ID3285" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS0_tumor/",
+    "ID3952" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS7/MS7_runs/outs/per_sample_outs/MS7_runs/vdj_t/",
+    "ID3952_2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS9/MS9_runs/outs/per_sample_outs/MS9_runs/vdj_t/",
+    "ID3952_3" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS11/MS11_runs/outs/per_sample_outs/MS11_runs/vdj_t/",
+    "ID2889_post" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/gct_posterior/",
+    "ID2889_ante" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/gct_anterior/",
+    "ID3468" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS8/MS8_runs/outs/per_sample_outs/MS8_runs/vdj_t/",
+    "ID3468_2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/MS10/MS10_runs/outs/per_sample_outs/MS10_runs/vdj_t/",
+    "ID3491" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/PC6/PC6_runs/outs/per_sample_outs/PC6_runs/vdj_t/",
+    "ID3491_2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_TCR/3/",
+    "ID4081"  = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_TCR/10/",
+    "ID4081_2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_TCR/10-2/",
+    "ID4114" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_TCR/8/",
+    "ID4179" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_TCR/9/",
+    "ID4271" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_TCR/6/",
+    "ID3856" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_TCR/PC1/",
+    "ID3856_2" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_TCR/12/",
+    "ID3933" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/1/outs/per_sample_outs/1/vdj_t",
+    "ID4116" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/PC4/PC4_runs/outs/per_sample_outs/PC4_runs/vdj_t/",
+    "ID3986" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/PC11/PC11_runs/outs/per_sample_outs/PC11_runs/vdj_t/",
+    "ID3880" = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_NIS793_matrix/PC9/PC9_runs/outs/per_sample_outs/PC9_runs/vdj_t/"
+)
+
+tcr_combined <- load_tcr_data(path_list)
+
+
+
+#Quantificaiton plot
+#Quantification among different timepoint, plot would be each time point at each cluster and each timepoint
+meta <- tumortotal@meta.data
+# Adjust these names if your columns are different
+# Expected columns: Patient (patient ID), Timepoint (time label), rename_celltype (cluster id)
+expected <- c("hash.ID", "Treatment", "rename_celltype")
+missing_cols <- setdiff(expected, colnames(meta))
+if(length(missing_cols) > 0) {
+  stop("Missing metadata columns: ", paste(missing_cols, collapse = ", "),
+       ". Rename accordingly (or change 'expected' above).")
+}
+
+# Normalize types and create a simple working metadata frame
+meta2 <- as.data.frame(tumortotal@meta.data) %>% 
+  mutate(
+    Patient   = as.character(hash.ID),
+    Timepoint = as.character(Treatment),
+    Cluster   = as.character(rename_celltype)
+  ) %>%
+  select(Patient, Timepoint, Cluster)
+
+# Optional: show a quick table to verify
+table(meta2$Patient, meta2$Timepoint)   # how many cells per patient x timepoint
+
+# --- 2) counts per patient x timepoint x cluster (include zeros) -------------
+# counts where cluster is present
+meta2 <- meta2 %>% as.data.frame() %>% tibble::as_tibble()
+counts <- meta2 %>%
+  dplyr::count(Patient, Timepoint, Cluster, name = "CellCount")
+
+# create full grid so missing cluster occurrences become zeros (important!)
+all_combos <- expand_grid(
+  Patient = unique(meta2$Patient),
+  Timepoint = unique(meta2$Timepoint),
+  Cluster = unique(meta2$Cluster)
+)
+
+counts_all <- all_combos %>%
+  left_join(counts, by = c("Patient", "Timepoint", "Cluster")) %>%
+  mutate(CellCount = replace_na(CellCount, 0L))
+
+# totals per patient x timepoint (only timepoints actually present for that patient)
+totals <- meta2 %>%
+  group_by(Patient, Timepoint) %>%
+  summarise(TotalCells = n(), .groups = "drop")
+
+# compute Percent (NA if that patient doesn't have that timepoint at all)
+perc_df <- counts_all %>%
+  left_join(totals, by = c("Patient", "Timepoint")) %>%
+  mutate(
+    Percent = if_else(is.na(TotalCells) | TotalCells == 0,
+                      NA_real_,
+                      (CellCount / TotalCells) * 100)
+  )
+  perc_df <- tidyr::drop_na(perc_df)
+
+# --- 3) summary (mean ± SE across patients) ----------------------------------
+summary_df <- perc_df %>%
+  group_by(Cluster, Timepoint) %>%
+  summarise(
+    n = sum(!is.na(Percent)),                           # number of patients contributing
+    Mean = ifelse(n > 0, mean(Percent, na.rm = TRUE), NA_real_),
+    SE   = ifelse(n > 1, sd(Percent, na.rm = TRUE) / sqrt(n), NA_real_),
+    .groups = "drop"
+  )
+
+# --- 4) optional: set factor ordering for plot --------------------------------
+# Customize these to your desired chronological order
+desired_time_order <- c("Naive","Folfirinox", "TGFBi")  # change to your actual timepoint labels
+# If desired_time_order doesn't match exactly, fallback to sorted unique
+if(!all(desired_time_order %in% unique(meta2$Timepoint))) {
+  desired_time_order <- sort(unique(meta2$Timepoint))
+}
+
+# Optional cluster ordering (uses natural order unless you specify)
+desired_cluster_order <- c("CD4", "Treg", "CD8","NK/NKT","Bcell","MastCell","Plasma","Macs/DC","Tumor","proTumor","Fibroblast","EndothelialCell","Acinar","ProliferatingCell","17")   # change if needed
+
+summary_df <- summary_df %>%
+  mutate(
+    Timepoint = factor(Timepoint, levels = desired_time_order),
+    Cluster   = factor(Cluster, levels = desired_cluster_order)
+  )
+
+perc_df <- perc_df %>%
+  mutate(
+    Timepoint = factor(Timepoint, levels = desired_time_order),
+    Cluster   = factor(Cluster, levels = desired_cluster_order)
+  )
+
+# --- 5) plotting: bars = group mean, errorbars = SE, points = patient perc ----
+p <- ggplot() +
+  # bars & errorbars use summary frame (one row per cluster x timepoint)
+  geom_bar(data = summary_df,
+           aes(x = Cluster, y = Mean, fill = Timepoint),
+           stat = "identity",
+           position = position_dodge(width = 0.9),
+           color = "black", alpha = 0.8) +
+  geom_errorbar(data = summary_df,
+                aes(x = Cluster, ymin = Mean - SE, ymax = Mean + SE, group = Timepoint),
+                position = position_dodge(width = 0.9),
+                width = 0.25, na.rm = TRUE) +
+  # individual patient points (one dot per patient for that cluster & timepoint)
+  geom_point(data = perc_df %>% filter(!is.na(Percent)),
+             aes(x = Cluster, y = Percent, color = Timepoint, group = Timepoint),
+             position = position_jitterdodge(jitter.width = 0.15, dodge.width = 0.9),
+             size = 2, alpha = 0.9) +
+  labs(x = "Cluster", y = "Percent of cells (%)",
+       title = "Per-patient percentage of each cluster — mean ± SE with patient dots") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1)) +
+  scale_fill_brewer(palette = "Set2") +
+  scale_color_brewer(palette = "Set2")
+
+perc_df <- perc_df %>% 
+  mutate(
+    Cluster = factor(Cluster, levels = desired_cluster_order),
+    Timepoint = factor(Timepoint, levels = desired_time_order)
+  )
+
+# ------------------------------------------
+# 1) Perform the two comparisons per cluster
+# ------------------------------------------
+stat_tests <- perc_df %>%
+  group_by(Cluster) %>%
+  filter(Timepoint %in% c("Naive", "Folfirinox", "TGFBi")) %>%
+  pairwise_wilcox_test(
+    Percent ~ Timepoint,
+    comparisons = list(
+      c("Naive", "Folfirinox"),
+      c("Naive", "TGFBi")
+    ),
+    p.adjust.method = "BH"
+  ) %>%
+  ungroup()
+
+# ------------------------------------------
+# 2) Prepare stat labels for ggpubr
+# ------------------------------------------
+# compute proper y.position for each cluster individually
+
+max_y <- perc_df %>%
+  group_by(Cluster) %>%
+  summarise(max_percent = max(Percent, na.rm = TRUE))
+
+stat_tests <- stat_tests %>%
+  left_join(max_y, by = "Cluster") %>%
+  group_by(Cluster) %>%
+  mutate(
+    # rank comparisons within each cluster so they get different heights
+    comp_rank = row_number(),
+
+    # comparison 1 gets lower bracket, comparison 2 gets higher bracket
+    y.position = case_when(
+      comp_rank == 1 ~ max_percent + 0.08 * max_percent,    # lower bracket
+      comp_rank == 2 ~ max_percent + 0.20 * max_percent     # higher bracket
+    ),
+
+    p.label = case_when(
+      p.adj <= 0.001 ~ "***",
+      p.adj <= 0.01  ~ "**",
+      p.adj <= 0.05  ~ "*",
+      TRUE           ~ "ns"
+    )
+  ) %>%
+  ungroup()
+# Compute true x-axis numeric positions for timepoints within each Cluster
+time_offsets <- c(
+  "Naive"      = -0.3,
+  "TGFBi"      =  0.0,
+  "Folfirinox" =  0.3
+)
+
+cluster_levels <- levels(summary_df$Cluster)
+
+stat_tests <- stat_tests %>%
+  mutate(
+    # numeric index of cluster on x-axis
+    cluster_index = match(Cluster, cluster_levels),
+
+    # x positions for each comparison line
+    xmin = cluster_index + time_offsets[group1],
+    xmax = cluster_index + time_offsets[group2]
+  )
+
+p <- p +
+  ggpubr::stat_pvalue_manual(
+    stat_tests,
+    label = "p.label",
+    xmin = "xmin",
+    xmax = "xmax",
+    y.position = "y.position",
+    tip.length = 0.01,
+    size = 5
+  )
+
+
+ seurat_obj <- AddModuleScore(
+    object = seurat_obj,
+    features = list(gene_set),
+    name = score_name
+  )
+
+# --- 1) Load required libraries ---
+library(Seurat)
+library(ggplot2)
+
+# --- 2) Get all available cell types from the signature file ---
+sig_gene_path <- "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/NIS_signature.csv"
+Sig_gene <- read.csv(sig_gene_path, stringsAsFactors = FALSE, check.names = FALSE)
+
+celltypes <- colnames(Sig_gene)
+message("Available cell types:")
+print(celltypes)
+
+# --- 3) Add module scores for each cell type ---
+score_cols <- c()  # to store module score column names
+
+for (cell in celltypes) {
+  # use your existing getGenelist() function
+  gene_set <- getGenelist(Celltype = cell)
+  gene_set <- intersect(gene_set, rownames(seurat_obj))  # only genes present in object
+  
+  if (length(gene_set) == 0) {
+    message("Skipping ", cell, ": no matching genes found in seurat_obj.")
+    next
+  }
+  
+  # make a clean name prefix
+  score_name <- paste0("NIS_", gsub("[^[:alnum:]_]", "_", cell))
+  
+  message("Adding module score for: ", cell)
+  
+  seurat_obj <- AddModuleScore(
+    object = seurat_obj,
+    features = list(gene_set),
+    name = score_name,
+    assay = "RNA"
+  )
+  
+  # AddModuleScore creates column name with “1” appended
+  score_cols <- c(score_cols, paste0(score_name, "1"))
+}
+
+# --- 4) Check which scores were added ---
+message("Added score columns:")
+print(score_cols)
+
+Idents(seurat_obj) <- factor(Idents(seurat_obj), levels = c("0","1","6","13","14","8","3","10","16","18","2","9","7","12","19","11","4","5","15","17"))
+
+
+# --- 5) Plot all module scores on the same stacked violin plot ---
+VlnPlot(
+  seurat_obj,
+  features = score_cols,
+  flip = TRUE,
+  stack = TRUE,
+  fill.by = "ident",
+  assay = "RNA"
+) + NoLegend()
+
+#subset on Tumor cells
+seurat_obj <- JoinLayers(seurat_obj)
+tumor <- subset(
+  seurat_obj,
+  idents = c("3", "10", "16", "18"),
+  subset = PTPRC == 0
+)
+tumor[["RNA"]] <- split(tumor[["RNA"]], f = tumor$hash.ID)
+tumor <- NormalizeData(tumor)
+tumor <- FindVariableFeatures(tumor, selection.method = "vst", nfeatures = 500)
+tumor <- ScaleData(tumor)
+tumor <- RunPCA(tumor)
+tumor <- IntegrateLayers(
+  object = tumor, method = HarmonyIntegration,
+  orig.reduction = "pca", new.reduction = "harmony",
+  verbose = FALSE
+)
+tumor <- FindNeighbors(tumor, reduction = "harmony", dims = 1:5)
+tumor <- FindClusters(tumor, resolution = 0.1, cluster.name = "harmonyT_clusters")
+tumor <- RunUMAP(tumor, reduction = "harmony", dims = 1:5, reduction.name = "umap.harmony")
+tumor$Treatment <- factor(tumor$Treatment,
+                        levels = c("Naive", "Folfirinox","TGFBi"))
+#cluster 3 is immune cell engulfment
+tumor<-subset(tumor,seurat_clusters != 3)
+
+tumor <- NormalizeData(tumor)
+tumor <- FindVariableFeatures(tumor, selection.method = "vst", nfeatures = 1000)
+tumor <- ScaleData(tumor)
+tumor <- RunPCA(tumor)
+tumor <- IntegrateLayers(
+  object = tumor, method = HarmonyIntegration,
+  orig.reduction = "pca", new.reduction = "harmony",
+  verbose = FALSE
+)
+tumor <- FindNeighbors(tumor, reduction = "harmony", dims = 1:8)
+tumor <- FindClusters(tumor, resolution = 0.1, cluster.name = "harmonyT_clusters")
+tumor <- RunUMAP(tumor, reduction = "harmony", dims = 1:8, reduction.name = "umap.harmony")
+
+#pankeratin,
+KRT19,KRT10
+KRT17
+KRT5
+
+CLDN18
+TFF1
+GATA6
+S100A2
+MKI67
+SPP1
+C3
+C6
+CFTR
+PTF1A
+VlnPlot(
+  seurat_obj,
+  features = score_cols,
+  flip = TRUE,
+  stack = TRUE,
+  fill.by = "ident",
+  assay = "RNA"
+) + NoLegend()
+
+scRNA.markers %>%
+group_by(cluster) %>%
+dplyr::filter(avg_log2FC > 0.5) %>%
+slice_head(n = 10)  %>%
+ungroup() -> top10
+DoHeatmap(scRNA.list , features = top10$gene) + NoLegend()
+
+
+
+
+
+C3,C6
+p1 <- FeaturePlot(tumor, features = "TFF1",   label = TRUE)
+p2 <- FeaturePlot(tumor, features = "S100A2", label = TRUE)
+p3 <- FeaturePlot(tumor, features = "CFTR",   label = TRUE)
+p4 <- FeaturePlot(tumor, features = "MKI67",  label = TRUE)
+p5 <- FeaturePlot(tumor, features = "KRT8",   label = TRUE)
+p6 <- FeaturePlot(tumor, features = "KRT19",  label = TRUE)
+
+# 2 × 3 layout
+(p1 | p2 | p3) /
+(p4 | p5 | p6)
+
+
+seurat_obj<-tumor
+sig_gene_path <- "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/NIS_signature.csv"
+Sig_gene <- read.csv(sig_gene_path, stringsAsFactors = FALSE, check.names = FALSE)
+
+celltypes <- colnames(Sig_gene)
+message("Available cell types:")
+print(celltypes)
+
+# --- 3) Add module scores for each cell type ---
+score_cols <- c()  # to store module score column names
+
+for (cell in celltypes) {
+  # use your existing getGenelist() function
+  gene_set <- getGenelist(Celltype = cell)
+  gene_set <- intersect(gene_set, rownames(seurat_obj))  # only genes present in object
+  
+  if (length(gene_set) == 0) {
+    message("Skipping ", cell, ": no matching genes found in seurat_obj.")
+    next
+  }
+  
+  # make a clean name prefix
+  score_name <- paste0("NIS_", gsub("[^[:alnum:]_]", "_", cell))
+  
+  message("Adding module score for: ", cell)
+  
+  seurat_obj <- AddModuleScore(
+    object = seurat_obj,
+    features = list(gene_set),
+    name = score_name,
+    assay = "RNA"
+  )
+  
+  # AddModuleScore creates column name with “1” appended
+  score_cols <- c(score_cols, paste0(score_name, "1"))
+}
+
+# --- 4) Check which scores were added ---
+message("Added score columns:")
+print(score_cols)
+
+Idents(seurat_obj) <- factor(Idents(seurat_obj), levels = c("9","7","2","6","4","10","5","0","1","11","3","8"))
+
+
+# --- 5) Plot all module scores on the same stacked violin plot ---
+VlnPlot(
+  seurat_obj,
+  features = score_cols,
+  flip = TRUE,
+  stack = TRUE,
+  fill.by = "ident",
+  assay = "RNA"
+) + NoLegend()
+
+plot_module_scores <- function(
+  seurat_obj,
+  sig_csv,
+  group_by = "Treatment",
+  id_highlight = "hash.ID",
+  signatures_to_plot = NULL  # Optional: vector of signatures to plot
+) {
+  
+  # 1) Load signature CSV
+  Sig_gene <- read.csv(sig_csv, stringsAsFactors = FALSE, check.names = FALSE)
+  celltypes <- colnames(Sig_gene)
+  
+  # If signatures_to_plot is provided, filter
+  if (!is.null(signatures_to_plot)) {
+    celltypes <- intersect(celltypes, signatures_to_plot)
+  }
+  
+  message("Signatures to compute:")
+  print(celltypes)
+  
+  # 2) Compute module scores
+  score_cols <- c()
+  for (cell in celltypes) {
+    gene_set <- getGenelist(Celltype = cell)
+    gene_set <- intersect(gene_set, rownames(seurat_obj))
+    
+    if (length(gene_set) == 0) {
+      message("Skipping ", cell, ": no matching genes found in seurat_obj.")
+      next
+    }
+    
+    score_name <- paste0("NIS_", gsub("[^[:alnum:]_]", "_", cell))
+    
+    message("Adding module score for: ", cell)
+    
+    seurat_obj <- AddModuleScore(
+      object = seurat_obj,
+      features = list(gene_set),
+      name = score_name,
+      assay = "RNA"
+    )
+    
+    score_cols <- c(score_cols, paste0(score_name, "1"))
+  }
+  
+  message("Added score columns:")
+  print(score_cols)
+
+
+# Path to your signature CSV
+sig_path <- "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/NIS_signature.csv"
+
+# Plot module scores for the "Raghavan_scBasal" signature
+p <- draw_score_comparison_by_group_violins_T3(
+    seurat = seurat_obj,
+    sig_csv = sig_path,
+    signatures_to_plot = "Raghavan_scBasal",
+    group.by = "Treatment"
+)
+
+# Show the plot
+p
+
+#subset on fibroblast
+seurat_obj<-readRDS("/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/tumor.rds")
+seurat_obj <- JoinLayers(seurat_obj)
+Fibroblast <- subset(
+  seurat_obj,
+  idents = c("12","7"),
+  subset = PTPRC == 0
+)
+#Two patient have only 1 fibroblast
+cell_counts <- table(Fibroblast$hash.ID)
+print(cell_counts)
+
+# Identify IDs with >= 5 cells
+valid_ids <- names(cell_counts[cell_counts >= 5])
+
+# Subset your Seurat object to keep only those IDs
+Fibroblast <- subset(Fibroblast, subset = hash.ID %in% valid_ids)
+Fibroblast[["RNA"]] <- split(Fibroblast[["RNA"]], f = Fibroblast$hash.ID)
+Fibroblast <- NormalizeData(Fibroblast)
+Fibroblast <- FindVariableFeatures(Fibroblast, selection.method = "vst", nfeatures = 1000)
+Fibroblast <- ScaleData(Fibroblast)
+Fibroblast <- RunPCA(Fibroblast)
+Fibroblast <- IntegrateLayers(
+  object = Fibroblast, method = HarmonyIntegration,
+  orig.reduction = "pca", new.reduction = "harmony",
+  verbose = FALSE
+)
+Fibroblast <- FindNeighbors(Fibroblast, reduction = "harmony", dims = 1:8)
+Fibroblast <- FindClusters(Fibroblast, resolution = 0.1, cluster.name = "harmonyF_clusters")
+Fibroblast <- RunUMAP(Fibroblast, reduction = "harmony", dims = 1:8, reduction.name = "umap.harmony")
+
+
+
+
+res <- plot_cluster_percentages(
+  seurat_obj = tumortotal,
+  patient_col = "hash.ID",
+  time_col = "Treatment",
+  cluster_col = "rename_celltype",
+  time_order = c("Naive","Folfirinox","TGFBi"),
+  cluster_order = c("myCAF","iCAF","apCAF","7")
+)
+
+
+seurat_obj<-Fibroblast
+sig_gene_path <- "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/NIS_signature.csv"
+Sig_gene <- read.csv(sig_gene_path, stringsAsFactors = FALSE, check.names = FALSE)
+
+celltypes <- colnames(Sig_gene)
+message("Available cell types:")
+print(celltypes)
+
+# --- 3) Add module scores for each cell type ---
+score_cols <- c()  # to store module score column names
+
+for (cell in celltypes) {
+  # use your existing getGenelist() function
+  gene_set <- getGenelist(Celltype = cell)
+  gene_set <- intersect(gene_set, rownames(seurat_obj))  # only genes present in object
+  
+  if (length(gene_set) == 0) {
+    message("Skipping ", cell, ": no matching genes found in seurat_obj.")
+    next
+  }
+  
+  # make a clean name prefix
+  score_name <- paste0("NIS_", gsub("[^[:alnum:]_]", "_", cell))
+  
+  message("Adding module score for: ", cell)
+  
+  seurat_obj <- AddModuleScore(
+    object = seurat_obj,
+    features = list(gene_set),
+    name = score_name,
+    assay = "RNA"
+  )
+  
+  # AddModuleScore creates column name with “1” appended
+  score_cols <- c(score_cols, paste0(score_name, "1"))
+}
+
+# --- 4) Check which scores were added ---
+message("Added score columns:")
+print(score_cols)
+
+# --- 5) Plot all module scores on the same stacked violin plot ---
+VlnPlot(
+  seurat_obj,
+  features = score_cols[5:6],
+  flip = TRUE,
+  stack = TRUE,
+  fill.by = "ident",
+  assay = "RNA"
+) + NoLegend()
+
+Fibroblast$Treatment <- factor(Fibroblast$Treatment,
+                        levels = c("Naive", "Folfirinox","TGFBi"))
+
+
+seurat_obj <- Fibroblast
+
+features = c("ACTA2","FAP", "LMNA")
+
+dot_plot_data <- DotPlot(
+  seurat_obj,
+  features = features,
+  group.by = "seurat_clusters"
+)$data
+dot_plot_data$id <- factor(
+  dot_plot_data$id,
+  levels = c("0","5","3","7","4","6","1","2")
+)
+ggplot(dot_plot_data,
+       aes(x = features.plot, y = id, fill = avg.exp.scaled, size = pct.exp)) +
+  geom_point(shape = 21, color = "black", aes(stroke = pct.exp / 30)) +
+  scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0) +
+  scale_size(range = c(1, 10)) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    axis.text.y = element_text(size = 10),
+    panel.grid = element_blank(),
+    axis.line = element_line(color = "black", size = 0.5)
+  ) +
+  labs(title = "Customized Dot Plot", x = "Features", y = "Cell Identities")
+
+Idents(seurat_obj) <- seurat_obj$seurat_clusters
+cluster.ids <- c("myCAF","iCAF","myCAF","apCAF") 
+names(cluster.ids) <- levels(seurat_obj)
+seurat_obj <- RenameIdents(seurat_obj, cluster.ids)
+seurat_obj$rename_celltype <- Idents(seurat_obj)
+
+
+
+
+#Signature comparison
+sig_path <- "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/NIS_signature.csv"
+p <- draw_score_comparison_by_group_violins_T3(
+    seurat = Fibroblast,
+    sig_csv = sig_path,
+    signatures_to_plot = "Elyada_iCAF",
+    group.by = "Treatment"
+)
+
+plots <- lapply(
+  c("KEGG_TGFB", "HALLMARK_TGFB", "BIOCARTA_TGFB", "Liu_TGFB"),
+  function(sig) {
+    draw_score_comparison_by_group_violins_T3(
+      seurat = Fibroblast,
+      sig_csv = sig_path,
+      signatures_to_plot = sig,
+      group.by = "Treatment"
+    ) +
+      ggtitle(sig) +
+      theme(plot.title = element_text(hjust = 0.5))
+  }
+)
+
+# Arrange in 2 rows, 2 columns
+final_plot <- wrap_plots(plots, ncol = 2, nrow = 2)
+
+final_plot
+
+
+
+
+
+
+
+Fibroblast <- JoinLayers(Fibroblast)
+scRNA.markers <- FindAllMarkers(Fibroblast, only.pos = TRUE,min.pct = 0.2,logfc.threshold = 0.5)
+saveRDS(scRNA.markers, file = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/fibroblast_markers.rds")
+scRNA.markers<-scRNA.markers %>%
+    group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1)
+scRNA.markers %>% group_by(cluster) %>%
+    dplyr::filter(avg_log2FC > 1) %>%
+    slice_head(n = 10) %>%
+    ungroup() -> top10

@@ -1,0 +1,145 @@
+merged_seurat<-readRDS("/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3-NIS-data/blood_complete.rds")
+
+meta <- merged_seurat@meta.data
+
+blood_folders <- c("hw1", "hw2", "hw3", "hw4")
+skip_folders  <- c("MS2")         # MS2 stays unchanged
+fix_folders   <- c("MS1")  # Remove trailing _16 for these
+
+new_names <- ifelse(
+  meta$folder %in% blood_folders,
+  
+  # CASE 1: hw1–hw4 → convert -1_* → -B
+  sub("-1_.*$", "-B", rownames(meta)),
+  
+  ifelse(
+    meta$folder %in% fix_folders,
+    
+    # CASE 2: MS1 / MS4 → remove trailing _number
+    sub("(_\\d+)$", "", rownames(meta)),
+    
+    ifelse(
+      meta$folder %in% skip_folders,
+      
+      # CASE 3: MS2 → keep as is
+      rownames(meta),
+      
+      # CASE 4: all other folders → folder_barcode-B
+      paste0(
+        meta$folder, "_",
+        gsub("-1$", "-B", sub("-1_.*$", "-1", rownames(meta)))
+      )
+    )
+  )
+)
+
+
+merged_seurat <- RenameCells(
+    object = merged_seurat,
+    new.names = new_names
+)
+
+T_cell_barcodes <- Cells(merged_seurat)
+tcr_chain_df<- tcr_combined 
+tcr_chain_df <- tcr_chain_df %>% 
+    filter(productive == "true" & high_confidence == "true" &
+             barcode %in% T_cell_barcodes)
+  tcr_chain_df <- tcr_chain_df[,c("barcode", "contig_id", "chain", "v_gene", "j_gene", "c_gene",
+                                    "cdr3", "cdr3_nt", "raw_clonotype_id", "raw_consensus_id")]
+
+
+merged_seurat <- NormalizeData(merged_seurat)
+merged_seurat <- FindVariableFeatures(merged_seurat, selection.method = "vst", nfeatures = 3000)
+all.genes <- rownames(merged_seurat)
+merged_seurat <- ScaleData(merged_seurat, features = VariableFeatures(merged_seurat))
+merged_seurat <- RunPCA(merged_seurat, features = VariableFeatures(object = merged_seurat))
+merged_seurat <- IntegrateLayers(
+    object = merged_seurat,
+    method = HarmonyIntegration,
+    orig.reduction = "pca",
+    new.reduction = "harmony",
+    verbose = TRUE
+)
+merged_seurat <- FindNeighbors(merged_seurat, reduction = "harmony", dims = 1:15)
+merged_seurat <- FindClusters(merged_seurat, resolution = 0.5, cluster.name = "harmonyT_clusters")
+merged_seurat <- RunUMAP(merged_seurat, reduction = "harmony", dims = 1:15, reduction.name = "umap.harmony")
+
+tgfbi_ids     <- c("ID4213","ID5556","ID5555","ID4797")
+folfirinox_ids <- c("ID4228","ID3491","ID4081","ID3962","ID4114",
+                    "ID4179","ID4271","ID3856","ID3856_T2","ID4228","ID4137","ID4108","ID3967","ID3883","ID3956","ID3885","ID4096")
+gem_ids       <- c("ID3933","ID4116","ID3986","ID3880","ID3998","ID4083","ID4028")
+naive_ids     <- c("ID4080","ID90136","ID5631","ID4785","ID4815","ID4158","ID4050",
+                    "ID4164","ID4830","ID4832","ID5638","ID5676","ID5713","ID5812","ID7549")
+pembro_ids <- c("ID2889_ante","ID2889_post","ID3959","ID3285","ID3952","ID3952_T2","ID3952_T3","ID3468","ID3468_T2","ID2889","ID3435","ID447","ID3435_T2","ID447_T2","ID606","ID2236")
+Recurrence_ids <- c("ID3491","ID4081","ID4114","ID4179","ID4271","ID4108","ID3967","ID3933","ID4137","ID3883","ID3956","ID3885","ID3468","ID3468_T2","ID3959","ID3952","ID3952_T2","ID3952_T3","ID2889","ID3435","ID3435_T2","ID447","ID447_T2","ID4116","ID3986","ID3998","ID3880","ID4080","ID4785","ID4158","ID4050","ID2889_post")
+Nonerecurrence_ids <- c("ID3962","ID3856","ID3856_T2","ID4228","ID4096","ID4083","ID3285","ID606","ID2236","ID90136","ID4830","ID5676","ID5713","ID2889_ante")
+healthy_ids <- c( "h1post", "h1pre", "h2post", "h2pre", "h3post", "h3pre", "h4post", "h4pre", "h5post", "h5pre", "h6post", "h6pre", "h7post" ,"h7pre" )
+
+# --- Assign Treatment ---
+merged_seurat$Treatment <- ifelse(merged_seurat$hash.ID %in% tgfbi_ids, "TGFBi",
+                        ifelse(merged_seurat$hash.ID %in% folfirinox_ids, "Folfirinox",
+                        ifelse(merged_seurat$hash.ID %in% gem_ids, "Gemcitabine",
+                        ifelse(merged_seurat$hash.ID %in% naive_ids, "Naive",
+                        ifelse(merged_seurat$hash.ID %in% pembro_ids, "Pembrolizumab",
+                        ifelse(merged_seurat$hash.ID %in% healthy_ids, "Healthy", NA))))))
+
+# --- Assign Recurrence ---
+merged_seurat$Recurrence <- ifelse(merged_seurat$hash.ID %in% Recurrence_ids, "Yes", NA)
+
+# Fill the remaining cells using non-recurrence list
+merged_seurat$Recurrence[is.na(merged_seurat$Recurrence) & 
+                         merged_seurat$hash.ID %in% Nonerecurrence_ids] <- "No"
+
+# Set healthy cells explicitly to "H"
+merged_seurat$Recurrence[merged_seurat$hash.ID %in% healthy_ids] <- "H"
+merged_seurat <- subset(merged_seurat, cells = setdiff(colnames(merged_seurat), na_cells))
+saveRDS(merged_seurat, file = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_recurrence/blood_complete_processed.rds")
+
+Tcells<- subset(merged_seurat, subset = seurat_clusters %in% c("0","1","2","3","4","5","6","7","8","9"))
+Tcells <- NormalizeData(Tcells)
+Tcells <- FindVariableFeatures(Tcells, selection.method = "vst", nfeatures = 3000)
+all.genes <- rownames(Tcells)
+Tcells <- ScaleData(Tcells, features = VariableFeatures(Tcells))
+Tcells <- RunPCA(Tcells, features = VariableFeatures(object = Tcells))
+Tcells <- IntegrateLayers(
+    object = Tcells,
+    method = HarmonyIntegration,
+    orig.reduction = "pca",
+    new.reduction = "harmony",
+    verbose = TRUE
+)
+Tcells <- FindNeighbors(Tcells, reduction = "harmony", dims = 1:15)
+Tcells <- FindClusters(Tcells, resolution = 0.5, cluster.name = "harmonyT_clusters")
+Tcells <- RunUMAP(Tcells, reduction = "harmony", dims = 1:15, reduction.name = "umap.harmony")
+#saveRDS(Tcells, file = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_recurrence/blood_Tcells_complete_processed.rds")
+Tcells<- readRDS("/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_recurrence/blood_Tcells_complete_processed.rds")
+features = c("CD3D","CD8A","CD8B","CD4","PDCD1","HAVCR2","LAG3","CTLA4","TIGIT","HLA-DRA","MKI67","STMN1","TUBB","PRF1","GNLY","NKG7","GZMB","GZMA","GZMH","GZMK","FOXP3","IL2RA","TNFRSF4","TNFRSF9","TNFRSF18","CXCL13","IL2","TNF","RORA","GATA3","TBX21","CXCR6","KLRB1","IL7R","CCR7","LEF1","TCF7","SELL","FCGR3A","TRAV1-2","NCAM1")
+
+cluster.ids <- c("CD4Tcm_GATA3+","CD8Tact","CD4Tnaive","CD4Th2","CD16+NK","CD8Tpex","CD4Tcm","MAIT","CD8Tnaive","Treg","NK_1","CD8Tact","NK_2","CXCR6+MAIT") 
+names(cluster.ids) <- levels(Tcells)
+Tcells<- RenameIdents(Tcells, cluster.ids)
+Tcells$rename_celltype<-Idents(Tcells)
+desired_order <- c("CD8Tpex","CD8Tact","CD8Tnaive",
+                   "Treg","CD4Th2","CD4Tcm_GATA3+",
+                   "CD4Tcm","CD4Tnaive",
+                   "NK_1","NK_2","CXCR6+MAIT","MAIT","CD16+NK")
+dot_plot_data <- DotPlot(Tcells, features = features)$data
+dot_plot_data$id <- factor(dot_plot_data$id, levels = desired_order)
+
+ggplot(dot_plot_data, aes(x = features.plot, y = id, fill = avg.exp.scaled, size = pct.exp)) +
+    geom_point(shape = 21, color = "black") + # Stroke proportional to Percent Expressed
+    scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0) +
+    scale_size(range = c(1, 10)) + # Adjust size range for Percent Expressed
+    theme_minimal() +
+    theme(
+        axis.text.x = element_text(angle = 45, hjust = 1), # Rotate x-axis labels
+        axis.text.y = element_text(size = 10),             # Adjust y-axis text size
+        panel.grid = element_blank(),                      # Remove grid lines
+        axis.line = element_line(color = "black", size = 0.5) # Add axis lines
+    ) +
+    labs(title = "Customized Dot Plot", x = "Features", y = "Cell Identities") +
+    guides(
+        fill = guide_colorbar(title = "Average Expression"), 
+        size = guide_legend(title = "Percent Expressed")
+    )
+#saveRDS(Tcells, file = "/n/data1/dfci/cancerimm/dougan/PRA3_seurat_object/PRA3_recurrence/blood_Tcells_complete_processed.rds")
