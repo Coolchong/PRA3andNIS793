@@ -292,7 +292,7 @@ tumor$rename_celltype <- Idents(tumor)
 subtype_colors <- c(
   "Basal" = "#FFA500",      # Bright Orange
   "Co-expressor" = "#006400", # Dark Green
-  "Classical" = "#0000FF",  # Bright Blue
+  "Classical" = "#0000FF"  # Bright Blue
 )
 
 p <- DimPlot_with_labels(tumor, reduction = "umapT.harmony", label = FALSE,colors = subtype_colors) +
