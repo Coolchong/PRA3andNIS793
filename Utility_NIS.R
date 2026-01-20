@@ -10,48 +10,58 @@ default_cluster_color_panel <- c("0" = "#ADACCB", "1" = "#F9989A" , "2" =  "#683
 options(Seurat.DiscretePalette = default_cluster_color_panel)
 
 DimPlot_with_labels <- function(
-        seurat_obj,
-        reduction = "umap",
-        label = TRUE,
-        repel = TRUE,           # <--- NEW (avoid labels outside)
-        legend = TRUE,          # <--- NEW
-        colors = default_cluster_color_panel,
-        pt_size = 0.3
+    seurat_obj,
+    reduction = "umap",
+    split.by = NULL,          # <--- NEW
+    label = TRUE,
+    repel = TRUE,             # <--- avoid labels overlapping
+    legend = TRUE,
+    colors = default_cluster_color_panel,
+    pt_size = 0.3
 ){
     
-    # Base plot
-    p <- DimPlot(
-        seurat_obj,
+    # Build arguments for DimPlot
+    dimplot_args <- list(
+        object    = seurat_obj,
         reduction = reduction,
-        cols = colors,
-        pt.size = pt_size,split.by = "Treatment" #optional
-    ) +
+        cols      = colors,
+        pt.size   = pt_size
+    )
+    
+    # Add split.by only if provided
+    if (!is.null(split.by)) {
+        dimplot_args$split.by <- split.by
+    }
+    
+    # Base plot
+    p <- do.call(DimPlot, dimplot_args) +
         labs(
-            x = "UMAP_1",        # <--- FIXED
+            x = "UMAP_1",
             y = "UMAP_2"
         ) +
         theme_bw() +
         theme(
-            panel.grid = element_blank(),
-            panel.border = element_rect(color="black", size=0.8, fill=NA),
-            axis.line = element_blank(),
-            legend.position = ifelse(legend, "right", "none")  # <--- NEW
+            panel.grid   = element_blank(),
+            panel.border = element_rect(color = "black", size = 0.8, fill = NA),
+            axis.line    = element_blank(),
+            legend.position = ifelse(legend, "right", "none")
         )
     
     # Add cluster labels
-    if(label){
+    if (label) {
         emb <- Embeddings(seurat_obj, reduction = reduction) %>% as.data.frame()
         emb$Cluster <- Idents(seurat_obj)
         
         centers <- emb %>%
-            group_by(Cluster) %>%
-            summarise(
-                x = mean(!!sym(colnames(emb)[1])),
-                y = mean(!!sym(colnames(emb)[2]))
+            dplyr::group_by(Cluster) %>%
+            dplyr::summarise(
+                x = mean(.data[[colnames(emb)[1]]]),
+                y = mean(.data[[colnames(emb)[2]]]),
+                .groups = "drop"
             )
         
-        if(repel){
-            p <- p + geom_text_repel(   # <--- BETTER LABELING
+        if (repel) {
+            p <- p + ggrepel::geom_text_repel(
                 data = centers,
                 aes(x = x, y = y, label = Cluster),
                 size = 6,
@@ -71,6 +81,7 @@ DimPlot_with_labels <- function(
     
     return(p)
 }
+
 
 
 process_hto_sample <- function(path, project = "NIS793", type = "blood", hash_map = NULL, add_prefix = FALSE) {
